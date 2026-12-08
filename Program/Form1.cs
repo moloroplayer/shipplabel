@@ -215,7 +215,7 @@ namespace DHLabel
             Properties.Settings.Default.Save();
         }
 
-        /// <summary>Setzt das Etikettenformat (Automatisch / DHL / Hermes), speichert es und aktualisiert die Vorschau.</summary>
+        /// <summary>Setzt das Etikettenformat (Automatisch / DHL / Hermes / Amazon), speichert es und aktualisiert die Vorschau.</summary>
         private void setLabelFormat(LabelFormat format)
         {
             Properties.Settings.Default.labelType = (int)format;
@@ -245,11 +245,13 @@ namespace DHLabel
             formatAutoToolStripMenuItem.Checked   = format == LabelFormat.Auto;
             formatDhlToolStripMenuItem.Checked    = format == LabelFormat.Dhl;
             formatHermesToolStripMenuItem.Checked = format == LabelFormat.Hermes;
+            formatAmazonToolStripMenuItem.Checked = format == LabelFormat.Amazon;
         }
 
         private void formatAuto_Click(object sender, EventArgs e)   { setLabelFormat(LabelFormat.Auto); }
         private void formatDhl_Click(object sender, EventArgs e)    { setLabelFormat(LabelFormat.Dhl); }
         private void formatHermes_Click(object sender, EventArgs e) { setLabelFormat(LabelFormat.Hermes); }
+        private void formatAmazon_Click(object sender, EventArgs e) { setLabelFormat(LabelFormat.Amazon); }
 
         private void cbOntop_CheckedChanged(object sender, EventArgs e)
         {

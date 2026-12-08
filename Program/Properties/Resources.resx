@@ -299,16 +299,19 @@ DHLabel is a heavily extended fork of the program DHLConvert from vulture20 (htt
     <value>Endless Labels</value>
   </data>
   <data name="ErrorLoadingPDFN" xml:space="preserve">
-    <value>Error loading PDF:\n</value>
+    <value>Error loading PDF:
+</value>
   </data>
   <data name="NoLabelLoaded" xml:space="preserve">
     <value>No label loaded.</value>
   </data>
   <data name="ErrorWhileSavingN" xml:space="preserve">
-    <value>Error while saving:\n</value>
+    <value>Error while saving:
+</value>
   </data>
   <data name="UpdateErrorN" xml:space="preserve">
-    <value>Update error:\n</value>
+    <value>Update error:
+</value>
   </data>
   <data name="NoPrintableLabelFound" xml:space="preserve">
     <value>No printable label found.</value>
@@ -320,12 +323,21 @@ DHLabel is a heavily extended fork of the program DHLConvert from vulture20 (htt
     <value>Printer not available.</value>
   </data>
   <data name="PrintingErrorN" xml:space="preserve">
-    <value>Printing error:\n</value>
+    <value>Printing error:
+</value>
   </data>
   <data name="LabelFormat" xml:space="preserve">
     <value>Label format</value>
   </data>
   <data name="FormatAuto" xml:space="preserve">
     <value>Automatic</value>
+  </data>
+  <data name="PdfFileNotReadable" xml:space="preserve">
+    <value>The PDF file could not be read (missing, locked or in use):
+{0}
+{1}</value>
+  </data>
+  <data name="FormatAmazon" xml:space="preserve">
+    <value>Amazon</value>
   </data>
 </root>

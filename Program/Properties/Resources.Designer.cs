@@ -291,7 +291,25 @@ namespace DHLabel.Properties {
         }
         
         /// <summary>
-        ///   Sucht eine lokalisierte Zeichenfolge, die Error loading PDF:\n ähnelt.
+        ///   Sucht eine lokalisierte Zeichenfolge, die Error loading PDF: ähnelt.
+        /// </summary>
+        internal static string PdfFileNotReadable {
+            get {
+                return ResourceManager.GetString("PdfFileNotReadable", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Sucht eine lokalisierte Zeichenfolge, die Amazon ähnelt.
+        /// </summary>
+        internal static string FormatAmazon {
+            get {
+                return ResourceManager.GetString("FormatAmazon", resourceCulture);
+            }
+        }
+        
+        /// <summary>
+        ///   Sucht eine lokalisierte Zeichenfolge, die Error loading PDF: ähnelt.
         /// </summary>
         internal static string ErrorLoadingPDFN {
             get {

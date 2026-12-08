@@ -4,6 +4,8 @@ using PDFiumSharp.Types;
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
+using System.Runtime.InteropServices;
 
 namespace DHLabel
 {
@@ -18,7 +20,9 @@ public enum LabelFormat
     /// <summary>DHL (Privat-, Retoure- oder Business-Label).</summary>
     Dhl    = 1,
     /// <summary>Hermes-Paketschein.</summary>
-    Hermes = 2
+    Hermes = 2,
+    /// <summary>Amazon-Rücksendeetikett (Browser-Ausdruck des Rücksendezentrums).</summary>
+    Amazon = 3
 }
 
 /// <summary>
@@ -99,6 +103,35 @@ public class PdfLabelService
         public const string DetectionText = "Hermes";
     }
 
+    /// <summary>
+    /// Amazon-Rücksendeetikett (Chrome-Ausdruck des Rücksendezentrums, A4). Das
+    /// Label ist ein Bild, das um 90° gedreht auf der Seite liegt. Der Ausschnitt
+    /// wird bevorzugt aus den Bounds des größten Bildobjekts der Seite bestimmt,
+    /// sonst gilt der feste Rahmen. Danach wird gedreht (Text steht aufrecht)
+    /// und proportional ins 100x150-Ziel eingepasst, ohne Streifen zu entfernen.
+    /// </summary>
+    private static class AmazonCropSettings
+    {
+        // Fester Rahmen (Fallback)
+        public const double CropXStartMm =  29.0;
+        public const double CropYStartMm =  88.0;
+        public const double CropXEndMm   = 168.0;
+        public const double CropYEndMm   = 178.0;
+
+        // Sicherheitsrand um die ermittelten Bild-Bounds (mm)
+        public const double BoundsPaddingMm = 1.0;
+
+        // Mindestgröße eines Bildobjekts (mm), damit es als Label gilt
+        public const double MinImageMm = 40.0;
+
+        public const double TargetWidthMm = 100.0;
+        public const double InnerMarginMm = 5.5;
+
+        public const string DetectionUrl = "amazon.de/spr/returns";
+        public const string DetectionText1 = "Rücksendeetikett";
+        public const string DetectionText2 = "Rücksendungsübersicht";
+    }
+
     // ------------------------------------------------------------------
     // Öffentliche API
     // ------------------------------------------------------------------
@@ -115,7 +148,28 @@ public class PdfLabelService
     {
         bool endless = DHLabel.Properties.Settings.Default.endless;
 
-        using (var document = new PdfDocument(pdfPath))
+        // PDF aus dem Speicher laden statt per Pfad: PDFium bekommt Pfade je nach
+        // Plattform in einer ungeeigneten Kodierung (Umlaute) und meldet dann
+        // "File not found". Das Byte-Array wird für die Lebensdauer des Dokuments
+        // fixiert, da PDFium den Puffer nicht kopiert.
+        byte[] pdfData;
+        try
+        {
+            pdfData = File.ReadAllBytes(pdfPath);
+        }
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+        {
+            throw new IOException(string.Format(
+                DHLabel.Properties.Resources.PdfFileNotReadable, pdfPath, ex.Message), ex);
+        }
+        if (pdfData.Length == 0)
+            throw new IOException(string.Format(
+                DHLabel.Properties.Resources.PdfFileNotReadable, pdfPath, "0 Bytes"));
+
+        GCHandle pin = GCHandle.Alloc(pdfData, GCHandleType.Pinned);
+        try
+        {
+        using (var document = new PdfDocument(pdfData))
         {
             var page = document.Pages[0];
 
@@ -126,11 +180,13 @@ public class PdfLabelService
             int fullHeightPx = MmToPx(pageHeightMm, dpi);
 
             LabelFormat format = (LabelFormat)DHLabel.Properties.Settings.Default.labelType;
-            bool isHermes = format == LabelFormat.Hermes
-                || (format == LabelFormat.Auto && IsHermesPdf(page));
+            bool isAmazon = format == LabelFormat.Amazon
+                || (format == LabelFormat.Auto && IsAmazonPdf(page));
+            bool isHermes = !isAmazon && (format == LabelFormat.Hermes
+                || (format == LabelFormat.Auto && IsHermesPdf(page)));
 
             // Bei Hermes ist das Seitenformat A4 - die Business-Erkennung darf nie greifen.
-            bool isBusinessFormat = !isHermes
+            bool isBusinessFormat = !isHermes && !isAmazon
                 && pageWidthMm < BusinessCropSettings.MaxPageWidthMm;
 
             // hasAlpha: false, da sonst AsBmpStream() einen BITMAPV4HEADER mit
@@ -147,6 +203,20 @@ public class PdfLabelService
                 using (var fullImage = new Bitmap(stream))
                 {
                     fullImage.SetResolution(dpi, dpi);
+
+                    if (isAmazon)
+                    {
+                        // Amazon-Rücksendeetikett: Ausschnitt → im Uhrzeigersinn drehen → einpassen.
+                        double x0, y0, x1, y1;
+                        GetAmazonCropMm(page, pageHeightMm, out x0, out y0, out x1, out y1);
+                        using (var cropped = CropImage(fullImage, dpi, x0, y0, x1, y1))
+                        {
+                            cropped.RotateFlip(RotateFlipType.Rotate90FlipNone);
+                            return ScaleToFit(cropped, dpi, scale, endless,
+                                AmazonCropSettings.TargetWidthMm,
+                                AmazonCropSettings.InnerMarginMm);
+                        }
+                    }
 
                     if (isHermes)
                     {
@@ -188,6 +258,11 @@ public class PdfLabelService
                 }
             }
         }
+        }
+        finally
+        {
+            pin.Free();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -226,6 +301,93 @@ public class PdfLabelService
         catch
         {
             return false;
+        }
+    }
+
+    /// <summary>Liest den Text der Seite (leer bei Fehler).</summary>
+    private static string GetPageText(PdfPage page)
+    {
+        try
+        {
+            FPDF_TEXTPAGE textPage = PDFium.FPDFText_LoadPage(page.Handle);
+            if (textPage.IsNull)
+                return "";
+            try
+            {
+                int count = PDFium.FPDFText_CountChars(textPage);
+                if (count <= 0)
+                    return "";
+                return PDFium.FPDFText_GetText(textPage, 0, count) ?? "";
+            }
+            finally
+            {
+                PDFium.FPDFText_ClosePage(textPage);
+            }
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    /// <summary>
+    /// Erkennt das Amazon-Rücksendeetikett: URL "amazon.de/spr/returns" oder
+    /// die Überschriften "Rücksendeetikett" und "Rücksendungsübersicht".
+    /// </summary>
+    private static bool IsAmazonPdf(PdfPage page)
+    {
+        string text = GetPageText(page);
+        if (text.Length == 0)
+            return false;
+        var cmp = StringComparison.OrdinalIgnoreCase;
+        return text.IndexOf(AmazonCropSettings.DetectionUrl, cmp) >= 0
+            || (text.IndexOf(AmazonCropSettings.DetectionText1, cmp) >= 0
+                && text.IndexOf(AmazonCropSettings.DetectionText2, cmp) >= 0);
+    }
+
+    /// <summary>
+    /// Ermittelt den Ausschnitt (mm, von oben links) des Amazon-Labels: Bounds des
+    /// größten Bildobjekts der Seite plus Sicherheitsrand; bei Fehlern oder
+    /// unplausibler Größe der feste Rahmen.
+    /// </summary>
+    private static void GetAmazonCropMm(PdfPage page, double pageHeightMm,
+        out double x0, out double y0, out double x1, out double y1)
+    {
+        x0 = AmazonCropSettings.CropXStartMm; y0 = AmazonCropSettings.CropYStartMm;
+        x1 = AmazonCropSettings.CropXEndMm;   y1 = AmazonCropSettings.CropYEndMm;
+        try
+        {
+            int count = PDFium.FPDFPage_CountObjects(page.Handle);
+            double bestArea = 0;
+            for (int i = 0; i < count; i++)
+            {
+                var obj = PDFium.FPDFPage_GetObject(page.Handle, i);
+                if (PDFium.FPDFPageObj_GetType(obj) != PageObjTypes.Image)
+                    continue;
+                float l, b, r, t;
+                if (!PDFium.FPDFPageObj_GetBounds(obj, out l, out b, out r, out t))
+                    continue;
+                double w = (r - l) / 72.0 * 25.4;
+                double h = (t - b) / 72.0 * 25.4;
+                if (w < AmazonCropSettings.MinImageMm || h < AmazonCropSettings.MinImageMm)
+                    continue;
+                if (w * h <= bestArea)
+                    continue;
+                bestArea = w * h;
+                double pad = AmazonCropSettings.BoundsPaddingMm;
+                x0 = l / 72.0 * 25.4 - pad;
+                x1 = r / 72.0 * 25.4 + pad;
+                y0 = pageHeightMm - t / 72.0 * 25.4 - pad;
+                y1 = pageHeightMm - b / 72.0 * 25.4 + pad;
+            }
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+        }
+        catch
+        {
+            // Fallback: fester Rahmen
+            x0 = AmazonCropSettings.CropXStartMm; y0 = AmazonCropSettings.CropYStartMm;
+            x1 = AmazonCropSettings.CropXEndMm;   y1 = AmazonCropSettings.CropYEndMm;
         }
     }
 
