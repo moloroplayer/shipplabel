@@ -304,4 +304,7 @@ DHLabel ist ein stark erweiterter Fork des Programms DHLConvert von vulture20 (h
   <data name="FormatAmazon" xml:space="preserve">
     <value>Amazon</value>
   </data>
+  <data name="FormatBriefmarke" xml:space="preserve">
+    <value>Briefmarke (Internetmarke)</value>
+  </data>
 </root>

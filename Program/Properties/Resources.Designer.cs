@@ -309,6 +309,15 @@ namespace DHLabel.Properties {
         }
         
         /// <summary>
+        ///   Sucht eine lokalisierte Zeichenfolge, die Stamp (Internetmarke) ähnelt.
+        /// </summary>
+        internal static string FormatBriefmarke {
+            get {
+                return ResourceManager.GetString("FormatBriefmarke", resourceCulture);
+            }
+        }
+        
+        /// <summary>
         ///   Sucht eine lokalisierte Zeichenfolge, die Error loading PDF: ähnelt.
         /// </summary>
         internal static string ErrorLoadingPDFN {

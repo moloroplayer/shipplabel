@@ -53,6 +53,7 @@ namespace DHLabel
             this.formatDhlToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.formatHermesToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.formatAmazonToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.formatBriefmarkeToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.aboutToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.toolStripSeparator3 = new System.Windows.Forms.ToolStripSeparator();
             this.updateToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
@@ -190,7 +191,8 @@ namespace DHLabel
             this.formatAutoToolStripMenuItem,
             this.formatDhlToolStripMenuItem,
             this.formatHermesToolStripMenuItem,
-            this.formatAmazonToolStripMenuItem});
+            this.formatAmazonToolStripMenuItem,
+            this.formatBriefmarkeToolStripMenuItem});
             this.formatToolStripMenuItem.Name = "formatToolStripMenuItem";
             this.formatToolStripMenuItem.Size = new System.Drawing.Size(57, 20);
             this.formatToolStripMenuItem.Text = global::DHLabel.Properties.Resources.LabelFormat;
@@ -222,6 +224,13 @@ namespace DHLabel
             this.formatAmazonToolStripMenuItem.Size = new System.Drawing.Size(140, 22);
             this.formatAmazonToolStripMenuItem.Text = "Amazon";
             this.formatAmazonToolStripMenuItem.Click += new System.EventHandler(this.formatAmazon_Click);
+            // 
+            // formatBriefmarkeToolStripMenuItem
+            // 
+            this.formatBriefmarkeToolStripMenuItem.Name = "formatBriefmarkeToolStripMenuItem";
+            this.formatBriefmarkeToolStripMenuItem.Size = new System.Drawing.Size(140, 22);
+            this.formatBriefmarkeToolStripMenuItem.Text = global::DHLabel.Properties.Resources.FormatBriefmarke;
+            this.formatBriefmarkeToolStripMenuItem.Click += new System.EventHandler(this.formatBriefmarke_Click);
             // 
             // toolStripMenuItem1
             // 
@@ -373,6 +382,7 @@ namespace DHLabel
         private System.Windows.Forms.ToolStripMenuItem formatDhlToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem formatHermesToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem formatAmazonToolStripMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem formatBriefmarkeToolStripMenuItem;
     }
 }
 

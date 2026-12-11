@@ -4,8 +4,11 @@ using PDFiumSharp.Types;
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Collections.Generic;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 
 namespace DHLabel
 {
@@ -22,7 +25,9 @@ public enum LabelFormat
     /// <summary>Hermes-Paketschein.</summary>
     Hermes = 2,
     /// <summary>Amazon-Rücksendeetikett (Browser-Ausdruck des Rücksendezentrums).</summary>
-    Amazon = 3
+    Amazon = 3,
+    /// <summary>Deutsche-Post-Internetmarke (A4-PDF mit einer oder mehreren Marken).</summary>
+    Briefmarke = 4
 }
 
 /// <summary>
@@ -132,19 +137,83 @@ public class PdfLabelService
         public const string DetectionText2 = "Rücksendungsübersicht";
     }
 
+
+    /// <summary>
+    /// Deutsche-Post-Internetmarke (A4-PDF, eine oder mehrere Marken je Seite). Jede
+    /// Marke wird über ihren DataMatrix-Code (quadratisches Bildobjekt) gefunden; der
+    /// Ausschnitt (Marke samt Schnittmarken-Kreuzen als Schneidehilfe) ist relativ zur
+    /// linken oberen Ecke des Codes festgelegt. Die Marke wird in Originalgröße
+    /// (1:1, ungedreht, ohne Skalierung) gedruckt, mehrere Marken im Raster auf
+    /// dem 100x150-Etikett, bei Bedarf auf weiteren Druckseiten.
+    /// Maße am Beispiel einer 40x35-mm-Marke gemessen: Code 11x11 mm bei x 24,5 / y 15,6;
+    /// Schnittkreuze (Mitte) bei x 21,65/61,65 und y 6,05/41,15.
+    /// </summary>
+    private static class StampCropSettings
+    {
+        // Ausschnitt relativ zur linken oberen Ecke des DataMatrix (mm): Kreuzmitten
+        // (-2,85 / +37,15 und -9,55 / +25,55) plus 2 mm Rand, sodass die Kreuze
+        // zu gut zwei Dritteln sichtbar bleiben.
+        public const double TileLeftMm   =  -4.85;
+        public const double TileTopMm    = -11.55;
+        public const double TileRightMm  =  39.15;
+        public const double TileBottomMm =  27.55;
+
+        // Zulässige Kantenlänge des DataMatrix-Bildobjekts (mm) und Abweichung von quadratisch.
+        public const double MinCodeMm        = 8.0;
+        public const double MaxCodeMm        = 20.0;
+        public const double SquareTolerance  = 0.15;
+
+        // Raster auf dem Etikett
+        public const int    Columns       = 2;
+        public const double GapMm         = 1.0;
+        public const double InnerMarginMm = 5.5;
+        public const double TargetWidthMm = 100.0;
+        // Nutzbare Etikettenhöhe (Endlos 150 mm, A6 148 mm) abzüglich Innenrand oben/unten.
+        public const double EndlessLabelMm = 150.0;
+        public const double A6LabelMm      = 148.0;
+
+        // Fallback ohne DataMatrix: Rand um den sichtbaren Seiteninhalt (mm) und
+        // Auflösung der Suche nach dem Inhalt
+        public const double FallbackPaddingMm = 1.0;
+        public const int    FallbackScanDpi   = 100;
+
+        // Schwellwert (0-255) für die harte Umsetzung auf Schwarz/Weiß
+        public const int Threshold = 160;
+
+        // Erkennung: PDF-Titel oder Seitentext
+        public const string DetectionTitle = "INTERNETMARKE";
+        public static readonly Regex DetectionRegex = new Regex(
+            @"\bIM\s+\d\d\.\d\d\.\d\d\s+\d+,\d\d", RegexOptions.CultureInvariant);
+    }
+
     // ------------------------------------------------------------------
     // Öffentliche API
     // ------------------------------------------------------------------
 
     /// <summary>
     /// Rendert Seite 0 des angegebenen PDFs und liefert eine zugeschnittene,
-    /// gedrehte und skalierte Bitmap zurück.
+    /// gedrehte und skalierte Bitmap zurück (bei Briefmarken: erste Druckseite).
     /// Der Aufrufer ist für das Dispose der zurückgegebenen Bitmap verantwortlich.
     /// </summary>
     /// <param name="pdfPath">Pfad zur PDF-Datei.</param>
     /// <param name="dpi">Ziel-Auflösung in DPI (z. B. 203 oder 300).</param>
     /// <param name="scale">Optionaler Skalierungsfaktor (Standard 1,0).</param>
     public Bitmap RenderPdf(string pdfPath, int dpi, float scale = 1.0f)
+    {
+        return RenderPdfInternal(pdfPath, dpi, scale, false)[0];
+    }
+
+    /// <summary>
+    /// Wie <see cref="RenderPdf"/>, liefert aber alle Druckseiten. Nur bei Briefmarken
+    /// können es mehrere sein (mehr Marken, als auf ein Etikett passen); alle anderen
+    /// Formate liefern genau eine Bitmap. Der Aufrufer muss alle Bitmaps disposen.
+    /// </summary>
+    public List<Bitmap> RenderPdfPages(string pdfPath, int dpi, float scale = 1.0f)
+    {
+        return new List<Bitmap>(RenderPdfInternal(pdfPath, dpi, scale, true));
+    }
+
+    private Bitmap[] RenderPdfInternal(string pdfPath, int dpi, float scale, bool allPages)
     {
         bool endless = DHLabel.Properties.Settings.Default.endless;
 
@@ -180,6 +249,15 @@ public class PdfLabelService
             int fullHeightPx = MmToPx(pageHeightMm, dpi);
 
             LabelFormat format = (LabelFormat)DHLabel.Properties.Settings.Default.labelType;
+
+            // Briefmarke: eigene Pipeline (mehrere Marken je Seite/PDF, mehrere Druckseiten).
+            // Die Autoerkennung ist eng gefasst und greift vor den anderen Formaten.
+            if (format == LabelFormat.Briefmarke
+                || (format == LabelFormat.Auto && IsStampPdf(document, page)))
+            {
+                return RenderStampPages(document, dpi, scale, endless, allPages);
+            }
+
             bool isAmazon = format == LabelFormat.Amazon
                 || (format == LabelFormat.Auto && IsAmazonPdf(page));
             bool isHermes = !isAmazon && (format == LabelFormat.Hermes
@@ -212,9 +290,9 @@ public class PdfLabelService
                         using (var cropped = CropImage(fullImage, dpi, x0, y0, x1, y1))
                         {
                             cropped.RotateFlip(RotateFlipType.Rotate90FlipNone);
-                            return ScaleToFit(cropped, dpi, scale, endless,
+                            return new[] { ScaleToFit(cropped, dpi, scale, endless,
                                 AmazonCropSettings.TargetWidthMm,
-                                AmazonCropSettings.InnerMarginMm);
+                                AmazonCropSettings.InnerMarginMm) };
                         }
                     }
 
@@ -226,9 +304,9 @@ public class PdfLabelService
                             HermesCropSettings.CropXEndMm,   HermesCropSettings.CropYEndMm))
                         {
                             cropped.RotateFlip(RotateFlipType.Rotate90FlipNone);
-                            return ScaleToFit(cropped, dpi, scale, endless,
+                            return new[] { ScaleToFit(cropped, dpi, scale, endless,
                                 HermesCropSettings.TargetWidthMm,
-                                HermesCropSettings.InnerMarginMm);
+                                HermesCropSettings.InnerMarginMm) };
                         }
                     }
 
@@ -239,7 +317,7 @@ public class PdfLabelService
                             BusinessCropSettings.CropXStartMm, BusinessCropSettings.CropYStartMm,
                             BusinessCropSettings.CropXEndMm,   BusinessCropSettings.CropYEndMm))
                         {
-                            return ScaleToTargetHeight(cropped, dpi, scale, endless);
+                            return new[] { ScaleToTargetHeight(cropped, dpi, scale, endless) };
                         }
                     }
 
@@ -252,7 +330,7 @@ public class PdfLabelService
 
                         using (var assembled = RemoveStrips(cropped, dpi))
                         {
-                            return ScaleToTargetHeight(assembled, dpi, scale, endless);
+                            return new[] { ScaleToTargetHeight(assembled, dpi, scale, endless) };
                         }
                     }
                 }
@@ -388,6 +466,358 @@ public class PdfLabelService
             // Fallback: fester Rahmen
             x0 = AmazonCropSettings.CropXStartMm; y0 = AmazonCropSettings.CropYStartMm;
             x1 = AmazonCropSettings.CropXEndMm;   y1 = AmazonCropSettings.CropYEndMm;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Briefmarke (Deutsche-Post-Internetmarke)
+    // ------------------------------------------------------------------
+
+    /// <summary>Eine Marke auf einer PDF-Seite: Ausschnitt (mm, Seite oben links) und Sollrahmen.</summary>
+    private sealed class StampTile
+    {
+        public int    PageIndex;
+        // Sollrahmen (ungekürzt) und tatsächlicher Ausschnitt in mm
+        public double NomX0, NomY0, NomX1, NomY1;
+        public double X0, Y0, X1, Y1;
+    }
+
+    /// <summary>
+    /// Erkennt Internetmarken eng: PDF-Titel beginnt mit "INTERNETMARKE" oder der
+    /// Seitentext enthält die Zeile "IM TT.MM.JJ Betrag". Bei Fehlern gilt: keine
+    /// Briefmarke, damit DHL/Hermes/Amazon unverändert bleiben.
+    /// </summary>
+    private static bool IsStampPdf(PdfDocument document, PdfPage page)
+    {
+        try
+        {
+            string title = document.GetMetaText(MetadataTags.Title);
+            if (title != null && title.TrimStart().StartsWith(
+                StampCropSettings.DetectionTitle, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        catch
+        {
+            // Titel nicht lesbar: weiter mit dem Seitentext
+        }
+        string text = GetPageText(page);
+        return text.Length > 0 && StampCropSettings.DetectionRegex.IsMatch(text);
+    }
+
+    /// <summary>
+    /// Findet die Marken einer Seite über die DataMatrix-Bildobjekte (quadratisch,
+    /// 8-20 mm) und liefert für jede den Ausschnitt in Lesereihenfolge. Nachbarmarken
+    /// werden am Mittelpunkt zwischen beiden Sollrahmen getrennt, damit sie nicht
+    /// ineinander ragen. Ohne Treffer: Begrenzungsrechteck des sichtbaren Seiteninhalts.
+    /// </summary>
+    private static List<StampTile> FindStamps(PdfPage page, int pageIndex,
+        double pageWidthMm, double pageHeightMm)
+    {
+        var tiles = new List<StampTile>();
+        try
+        {
+            int count = PDFium.FPDFPage_CountObjects(page.Handle);
+            for (int i = 0; i < count; i++)
+            {
+                var obj = PDFium.FPDFPage_GetObject(page.Handle, i);
+                if (PDFium.FPDFPageObj_GetType(obj) != PageObjTypes.Image)
+                    continue;
+                float l, b, r, t;
+                if (!PDFium.FPDFPageObj_GetBounds(obj, out l, out b, out r, out t))
+                    continue;
+                double w = (r - l) / 72.0 * 25.4;
+                double h = (t - b) / 72.0 * 25.4;
+                double big = Math.Max(w, h);
+                if (w < StampCropSettings.MinCodeMm || h < StampCropSettings.MinCodeMm
+                    || w > StampCropSettings.MaxCodeMm || h > StampCropSettings.MaxCodeMm
+                    || Math.Abs(w - h) > StampCropSettings.SquareTolerance * big)
+                    continue;
+
+                double codeX = l / 72.0 * 25.4;
+                double codeY = pageHeightMm - t / 72.0 * 25.4;
+                var tile = new StampTile { PageIndex = pageIndex };
+                tile.NomX0 = codeX + StampCropSettings.TileLeftMm;
+                tile.NomY0 = codeY + StampCropSettings.TileTopMm;
+                tile.NomX1 = codeX + StampCropSettings.TileRightMm;
+                tile.NomY1 = codeY + StampCropSettings.TileBottomMm;
+                tiles.Add(tile);
+            }
+        }
+        catch
+        {
+            tiles.Clear();
+        }
+
+        if (tiles.Count == 0)
+        {
+            var fb = FindContentBox(page, pageIndex, pageWidthMm, pageHeightMm);
+            if (fb != null)
+                tiles.Add(fb);
+            return tiles;
+        }
+
+        // Lesereihenfolge: Zeilen (Toleranz 5 mm), dann von links nach rechts
+        tiles.Sort((a, b) =>
+        {
+            int ra = (int)Math.Round(a.NomY0 / 5.0), rb = (int)Math.Round(b.NomY0 / 5.0);
+            return ra != rb ? ra.CompareTo(rb) : a.NomX0.CompareTo(b.NomX0);
+        });
+
+        foreach (var a in tiles)
+        {
+            a.X0 = a.NomX0; a.Y0 = a.NomY0; a.X1 = a.NomX1; a.Y1 = a.NomY1;
+            foreach (var b in tiles)
+            {
+                if (ReferenceEquals(a, b)) continue;
+                bool overlapX = Math.Min(a.NomX1, b.NomX1) - Math.Max(a.NomX0, b.NomX0) > 0;
+                bool overlapY = Math.Min(a.NomY1, b.NomY1) - Math.Max(a.NomY0, b.NomY0) > 0;
+                if (!overlapX || !overlapY) continue;
+                double dx = (b.NomX0 + b.NomX1) / 2 - (a.NomX0 + a.NomX1) / 2;
+                double dy = (b.NomY0 + b.NomY1) / 2 - (a.NomY0 + a.NomY1) / 2;
+                if (Math.Abs(dx) >= Math.Abs(dy))
+                {
+                    if (dx > 0) a.X1 = Math.Min(a.X1, (b.NomX0 + a.NomX1) / 2);
+                    else        a.X0 = Math.Max(a.X0, (b.NomX1 + a.NomX0) / 2);
+                }
+                else
+                {
+                    if (dy > 0) a.Y1 = Math.Min(a.Y1, (b.NomY0 + a.NomY1) / 2);
+                    else        a.Y0 = Math.Max(a.Y0, (b.NomY1 + a.NomY0) / 2);
+                }
+            }
+            // Auf die Seite begrenzen
+            a.X0 = Math.Max(0, a.X0); a.Y0 = Math.Max(0, a.Y0);
+            a.X1 = Math.Min(pageWidthMm, a.X1); a.Y1 = Math.Min(pageHeightMm, a.Y1);
+        }
+        return tiles;
+    }
+
+    /// <summary>
+    /// Fallback ohne DataMatrix: Begrenzungsrechteck aller nicht weißen Pixel der Seite
+    /// (grob gerendert) plus kleinem Rand. Null bei leerer Seite.
+    /// </summary>
+    private static StampTile FindContentBox(PdfPage page, int pageIndex,
+        double pageWidthMm, double pageHeightMm)
+    {
+        int dpi = StampCropSettings.FallbackScanDpi;
+        int w = MmToPx(pageWidthMm, dpi), h = MmToPx(pageHeightMm, dpi);
+        using (var bmp = new PDFiumBitmap(w, h, hasAlpha: false))
+        {
+            bmp.FillRectangle(0, 0, w, h, 0xFFFFFFFF);
+            page.Render(bmp, PageOrientations.Normal, RenderingFlags.Annotations);
+            using (var stream = bmp.AsBmpStream())
+            using (var img = new Bitmap(stream))
+            {
+                int minX = int.MaxValue, minY = int.MaxValue, maxX = -1, maxY = -1;
+                var rect = new Rectangle(0, 0, img.Width, img.Height);
+                var data = img.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+                try
+                {
+                    byte[] row = new byte[Math.Abs(data.Stride)];
+                    for (int y = 0; y < img.Height; y++)
+                    {
+                        Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, img.Width * 3);
+                        for (int x = 0; x < img.Width; x++)
+                        {
+                            if (row[x * 3] < 240 || row[x * 3 + 1] < 240 || row[x * 3 + 2] < 240)
+                            {
+                                if (x < minX) minX = x;
+                                if (x > maxX) maxX = x;
+                                if (y < minY) minY = y;
+                                if (y > maxY) maxY = y;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    img.UnlockBits(data);
+                }
+                if (maxX < 0)
+                    return null;
+                double pad = StampCropSettings.FallbackPaddingMm;
+                double pxMm = 25.4 / dpi;
+                var tile = new StampTile { PageIndex = pageIndex };
+                tile.X0 = Math.Max(0, minX * pxMm - pad);
+                tile.Y0 = Math.Max(0, minY * pxMm - pad);
+                tile.X1 = Math.Min(pageWidthMm,  (maxX + 1) * pxMm + pad);
+                tile.Y1 = Math.Min(pageHeightMm, (maxY + 1) * pxMm + pad);
+                tile.NomX0 = tile.X0; tile.NomY0 = tile.Y0; tile.NomX1 = tile.X1; tile.NomY1 = tile.Y1;
+                return tile;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Rendert den Ausschnitt einer Marke direkt in Zielauflösung (1:1) in eine
+    /// 24-Bit-Bitmap. Bildobjekte (DataMatrix) werden ohne Glättung ausgegeben.
+    /// <paramref name="pxPerMm"/> ist Pixel je mm (bei Normalgröße dpi / 25,4).
+    /// </summary>
+    private static Bitmap RenderStampTile(PdfPage page, double pageWidthMm, double pageHeightMm,
+        StampTile tile, double pxPerMm, int dpi)
+    {
+        int fullW = Math.Max(1, (int)Math.Round(pageWidthMm  * pxPerMm));
+        int fullH = Math.Max(1, (int)Math.Round(pageHeightMm * pxPerMm));
+        int x0 = (int)Math.Round(tile.X0 * pxPerMm);
+        int y0 = (int)Math.Round(tile.Y0 * pxPerMm);
+        int w  = Math.Max(1, (int)Math.Round((tile.X1 - tile.X0) * pxPerMm));
+        int h  = Math.Max(1, (int)Math.Round((tile.Y1 - tile.Y0) * pxPerMm));
+
+        using (var bmp = new PDFiumBitmap(w, h, hasAlpha: false))
+        {
+            bmp.FillRectangle(0, 0, w, h, 0xFFFFFFFF);
+            // Nur den Ausschnitt rendern: Seite wird um (-x0, -y0) verschoben in
+            // voller Zielgröße gezeichnet, PDFium schneidet an der Bitmap ab.
+            PDFium.FPDF_RenderPageBitmap(bmp.Handle, page.Handle, -x0, -y0, fullW, fullH,
+                PageOrientations.Normal, RenderingFlags.Annotations | RenderingFlags.NoSmoothImage);
+            using (var stream = bmp.AsBmpStream())
+            using (var raw = new Bitmap(stream))
+            {
+                var tileBmp = raw.Clone(new Rectangle(0, 0, raw.Width, raw.Height),
+                    PixelFormat.Format24bppRgb);
+                tileBmp.SetResolution(dpi, dpi);
+                return tileBmp;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Baut aus allen Marken des PDFs die Druckseiten (100 mm breite Leinwand, Marken in
+    /// Originalgröße oben im Raster, 2 Spalten). Mit <paramref name="allPages"/> = false
+    /// wird nur die erste Druckseite erzeugt (Vorschau).
+    /// </summary>
+    private static Bitmap[] RenderStampPages(PdfDocument document, int dpi, float scale,
+        bool endless, bool allPages)
+    {
+        double effDpi  = dpi * (double)scale;
+        double pxPerMm = effDpi / 25.4;
+
+        double labelMm   = endless ? StampCropSettings.EndlessLabelMm : StampCropSettings.A6LabelMm;
+        double canvasHMm = endless ? CropSettings.EndlessHeightMm : CropSettings.TargetHeightMm;
+        int canvasW  = (int)Math.Round(StampCropSettings.TargetWidthMm * pxPerMm);
+        int canvasH  = (int)Math.Round(canvasHMm * pxPerMm);
+        int marginPx = (int)Math.Round(StampCropSettings.InnerMarginMm * pxPerMm);
+        int availW   = canvasW - 2 * marginPx;
+        int availH   = (int)Math.Round(labelMm * pxPerMm) - 2 * marginPx;
+
+        // 1. Marken aller Seiten sammeln (Lesereihenfolge)
+        int pageCount = document.Pages.Count;
+        var tiles = new List<StampTile>();
+        var pageSizes = new List<double[]>();
+        for (int p = 0; p < pageCount; p++)
+        {
+            var pg = document.Pages[p];
+            double wMm = pg.Size.Width  / 72.0 * 25.4;
+            double hMm = pg.Size.Height / 72.0 * 25.4;
+            pageSizes.Add(new[] { wMm, hMm });
+            tiles.AddRange(FindStamps(pg, p, wMm, hMm));
+        }
+        if (tiles.Count == 0)
+            throw new InvalidOperationException(DHLabel.Properties.Resources.NoPrintableLabelFound);
+
+        // 2. Zellgröße = größter Sollrahmen; ist eine Marke größer als das Etikett
+        //    (nur beim Fallback möglich), wird sie verkleinert statt abgeschnitten.
+        double cellWMm = 0, cellHMm = 0;
+        foreach (var t in tiles)
+        {
+            cellWMm = Math.Max(cellWMm, t.NomX1 - t.NomX0);
+            cellHMm = Math.Max(cellHMm, t.NomY1 - t.NomY0);
+        }
+        double fit = Math.Min(1.0, Math.Min(availW / (cellWMm * pxPerMm), availH / (cellHMm * pxPerMm)));
+        double tilePxPerMm = pxPerMm * fit;
+        int cellW = (int)Math.Round(cellWMm * tilePxPerMm);
+        int cellH = (int)Math.Round(cellHMm * tilePxPerMm);
+
+        int gap  = (int)Math.Round(StampCropSettings.GapMm * pxPerMm);
+        int cols = (StampCropSettings.Columns >= 2 && 2 * cellW <= availW) ? 2 : 1;
+        if (cols == 2)
+            gap = Math.Max(0, Math.Min(gap, availW - 2 * cellW));
+        int rows = Math.Max(1, (availH + gap) / (cellH + gap));
+        int capacity = cols * rows;
+
+        // 3. Druckseiten füllen
+        int pagesNeeded = allPages ? (tiles.Count + capacity - 1) / capacity : 1;
+        var result = new List<Bitmap>();
+        try
+        {
+            for (int pi = 0; pi < pagesNeeded; pi++)
+            {
+                int first = pi * capacity;
+                int n = Math.Min(capacity, tiles.Count - first);
+
+                var canvas = new Bitmap(canvasW, canvasH, PixelFormat.Format24bppRgb);
+                result.Add(canvas);
+                canvas.SetResolution(dpi, dpi);
+
+                using (Graphics g = Graphics.FromImage(canvas))
+                {
+                    g.Clear(Color.White);
+                    g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    g.PixelOffsetMode   = PixelOffsetMode.Half;
+                    g.CompositingMode   = CompositingMode.SourceCopy;
+
+                    int gridW  = cols * cellW + (cols - 1) * gap;
+                    int gridX0 = (canvasW - gridW) / 2;
+                    for (int k = 0; k < n; k++)
+                    {
+                        var t = tiles[first + k];
+                        double[] size = pageSizes[t.PageIndex];
+                        int cx, cy = marginPx + (k / cols) * (cellH + gap);
+                        if (n == 1)
+                            cx = (canvasW - cellW) / 2;          // einzelne Marke mittig
+                        else
+                            cx = gridX0 + (k % cols) * (cellW + gap);
+
+                        using (var img = RenderStampTile(document.Pages[t.PageIndex],
+                            size[0], size[1], t, tilePxPerMm, dpi))
+                        {
+                            int dx = cx + (int)Math.Round((t.X0 - t.NomX0) * tilePxPerMm);
+                            int dy = cy + (int)Math.Round((t.Y0 - t.NomY0) * tilePxPerMm);
+                            g.DrawImage(img, new Rectangle(dx, dy, img.Width, img.Height),
+                                0, 0, img.Width, img.Height, GraphicsUnit.Pixel);
+                        }
+                    }
+                }
+
+                ThresholdToBlackWhite(canvas, StampCropSettings.Threshold);
+            }
+            return result.ToArray();
+        }
+        catch
+        {
+            foreach (var b in result) b.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Setzt die 24-Bit-Bitmap hart auf Schwarz/Weiß (Helligkeit unter Schwelle =
+    /// schwarz), damit der Thermodrucker keine Graustufen rastern muss.
+    /// </summary>
+    private static void ThresholdToBlackWhite(Bitmap bmp, int threshold)
+    {
+        var rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
+        var data = bmp.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format24bppRgb);
+        try
+        {
+            int stride = data.Stride;
+            byte[] row = new byte[bmp.Width * 3];
+            for (int y = 0; y < bmp.Height; y++)
+            {
+                IntPtr line = IntPtr.Add(data.Scan0, y * stride);
+                Marshal.Copy(line, row, 0, row.Length);
+                for (int x = 0; x < row.Length; x += 3)
+                {
+                    int lum = (row[x + 2] * 299 + row[x + 1] * 587 + row[x] * 114) / 1000;
+                    byte v = (byte)(lum < threshold ? 0 : 255);
+                    row[x] = v; row[x + 1] = v; row[x + 2] = v;
+                }
+                Marshal.Copy(row, 0, line, row.Length);
+            }
+        }
+        finally
+        {
+            bmp.UnlockBits(data);
         }
     }
 

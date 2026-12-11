@@ -1,6 +1,7 @@
 using Microsoft.Win32;
 using PdfSharp.Drawing;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Printing;
@@ -34,6 +35,8 @@ namespace DHLabel
 
             // PrintPage-Handler einmalig im Konstruktor registrieren
             printDocument1.PrintPage += PrintPageHandler;
+            printDocument1.BeginPrint += BeginPrintHandler;
+            printDocument1.EndPrint += EndPrintHandler;
 
             checkKey();
 
@@ -152,34 +155,64 @@ namespace DHLabel
             }
         }
 
+        // Druckseiten des laufenden Druckauftrags (bei Briefmarken können es mehrere sein)
+        private List<Bitmap> _printPages;
+        private int _printIndex;
+
+        private void BeginPrintHandler(object sender, PrintEventArgs e)
+        {
+            // Pro Druckauftrag zurücksetzen
+            DisposePrintPages();
+            _printIndex = 0;
+        }
+
+        private void EndPrintHandler(object sender, PrintEventArgs e)
+        {
+            DisposePrintPages();
+            _printIndex = 0;
+        }
+
+        private void DisposePrintPages()
+        {
+            if (_printPages != null)
+            {
+                foreach (var bmp in _printPages)
+                    bmp.Dispose();
+                _printPages = null;
+            }
+        }
+
         private void PrintPageHandler(object sender, PrintPageEventArgs e)
         {
             float dpi     = e.Graphics.DpiX;
             int targetDpi = (dpi < 250) ? 203 : 300;
 
-            using (var img = _pdfService.RenderPdf(_currentOriginalPdf, targetDpi))
+            if (_printPages == null)
+                _printPages = _pdfService.RenderPdfPages(_currentOriginalPdf, targetDpi);
+
+            Bitmap img = _printPages[_printIndex];
+
+            e.Graphics.TranslateTransform(
+                -e.PageSettings.HardMarginX,
+                -e.PageSettings.HardMarginY);
+
+            float offsetX;
+            float offsetY = 0f;
+
+            if (Properties.Settings.Default.endless)
             {
-                e.Graphics.TranslateTransform(
-                    -e.PageSettings.HardMarginX,
-                    -e.PageSettings.HardMarginY);
-
-                float offsetX;
-                float offsetY = 0f;
-
-                if (Properties.Settings.Default.endless)
-                {
-                    offsetX = (EndlessOffsetXMm / 2f) / 25.4f * dpi;
-                    offsetY = EndlessOffsetYMm / 25.4f * dpi;
-                }
-                else
-                {
-                    offsetX = (A6OffsetXMm / 2f) / 25.4f * dpi;
-                }
-
-                e.Graphics.DrawImage(img, offsetX, offsetY);
+                offsetX = (EndlessOffsetXMm / 2f) / 25.4f * dpi;
+                offsetY = EndlessOffsetYMm / 25.4f * dpi;
+            }
+            else
+            {
+                offsetX = (A6OffsetXMm / 2f) / 25.4f * dpi;
             }
 
-            e.HasMorePages = false;
+            e.Graphics.DrawImage(img, offsetX, offsetY);
+
+            _printIndex++;
+            e.HasMorePages = _printIndex < _printPages.Count;
         }
 
         private void setPrinter_Click(object sender, EventArgs e)
@@ -215,7 +248,7 @@ namespace DHLabel
             Properties.Settings.Default.Save();
         }
 
-        /// <summary>Setzt das Etikettenformat (Automatisch / DHL / Hermes / Amazon), speichert es und aktualisiert die Vorschau.</summary>
+        /// <summary>Setzt das Etikettenformat (Automatisch / DHL / Hermes / Amazon / Briefmarke), speichert es und aktualisiert die Vorschau.</summary>
         private void setLabelFormat(LabelFormat format)
         {
             Properties.Settings.Default.labelType = (int)format;
@@ -246,12 +279,14 @@ namespace DHLabel
             formatDhlToolStripMenuItem.Checked    = format == LabelFormat.Dhl;
             formatHermesToolStripMenuItem.Checked = format == LabelFormat.Hermes;
             formatAmazonToolStripMenuItem.Checked = format == LabelFormat.Amazon;
+            formatBriefmarkeToolStripMenuItem.Checked = format == LabelFormat.Briefmarke;
         }
 
         private void formatAuto_Click(object sender, EventArgs e)   { setLabelFormat(LabelFormat.Auto); }
         private void formatDhl_Click(object sender, EventArgs e)    { setLabelFormat(LabelFormat.Dhl); }
         private void formatHermes_Click(object sender, EventArgs e) { setLabelFormat(LabelFormat.Hermes); }
         private void formatAmazon_Click(object sender, EventArgs e) { setLabelFormat(LabelFormat.Amazon); }
+        private void formatBriefmarke_Click(object sender, EventArgs e) { setLabelFormat(LabelFormat.Briefmarke); }
 
         private void cbOntop_CheckedChanged(object sender, EventArgs e)
         {
@@ -455,45 +490,56 @@ namespace DHLabel
 
             try
             {
-                using (var img = _pdfService.RenderPdf(_currentOriginalPdf, 300))
+                List<Bitmap> imgs = _pdfService.RenderPdfPages(_currentOriginalPdf, 300);
+                try
                 {
                     var doc  = new PdfSharp.Pdf.PdfDocument();
-                    var page = doc.AddPage();
 
-                    double pageWidthMm  = endless ? 100.0 : 105.0;
-                    double pageHeightMm = endless ? 150.0 : 148.0;
-
-                    page.Width  = XUnit.FromMillimeter(pageWidthMm);
-                    page.Height = XUnit.FromMillimeter(pageHeightMm);
-
-                    using (XGraphics gfx = XGraphics.FromPdfPage(page))
+                    // Eine PDF-Seite je Druckseite (mehrere nur bei Briefmarken)
+                    foreach (var img in imgs)
                     {
-                        double offsetXmm = (pageWidthMm - 100.0) / 2.0;
+                        var page = doc.AddPage();
 
-                        string tempPath = Path.GetTempFileName() + ".png";
-                        try
+                        double pageWidthMm  = endless ? 100.0 : 105.0;
+                        double pageHeightMm = endless ? 150.0 : 148.0;
+
+                        page.Width  = XUnit.FromMillimeter(pageWidthMm);
+                        page.Height = XUnit.FromMillimeter(pageHeightMm);
+
+                        using (XGraphics gfx = XGraphics.FromPdfPage(page))
                         {
-                            img.Save(tempPath, System.Drawing.Imaging.ImageFormat.Png);
+                            double offsetXmm = (pageWidthMm - 100.0) / 2.0;
 
-                            using (XImage xImg = XImage.FromFile(tempPath))
+                            string tempPath = Path.GetTempFileName() + ".png";
+                            try
                             {
-                                gfx.DrawImage(
-                                    xImg,
-                                    XUnit.FromMillimeter(offsetXmm).Point,
-                                    0,
-                                    XUnit.FromMillimeter(100).Point,
-                                    XUnit.FromMillimeter(pageHeightMm).Point);
+                                img.Save(tempPath, System.Drawing.Imaging.ImageFormat.Png);
+
+                                using (XImage xImg = XImage.FromFile(tempPath))
+                                {
+                                    gfx.DrawImage(
+                                        xImg,
+                                        XUnit.FromMillimeter(offsetXmm).Point,
+                                        0,
+                                        XUnit.FromMillimeter(100).Point,
+                                        XUnit.FromMillimeter(pageHeightMm).Point);
+                                }
                             }
-                        }
-                        finally
-                        {
-                            if (File.Exists(tempPath))
-                                File.Delete(tempPath);
+                            finally
+                            {
+                                if (File.Exists(tempPath))
+                                    File.Delete(tempPath);
+                            }
                         }
                     }
 
                     doc.Save(filename);
                     doc.Close();
+                }
+                finally
+                {
+                    foreach (var b in imgs)
+                        b.Dispose();
                 }
             }
             catch (Exception ex)
